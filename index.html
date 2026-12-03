@@ -111,7 +111,7 @@
         <button id="closeInitModalBtn" type="button" class="text-xs text-slate-400 hover:text-white font-bold px-2 py-0.5 rounded bg-slate-800">إغلاق ✕</button>
       </div>
       <div class="space-y-2">
-        <span class="text-[11px] font-bold text-sky-400 block">1. الرصيد الحالي في كل حساب ($):</span>
+        <span class="text-[11px] font-bold text-sky-400 block">1. الرصيد الابتدائي لكل حساب ($) — ثابت، والرصيد الحالي = الابتدائي + العمليات:</span>
         <div id="initAccountsContainer" class="space-y-2"></div>
       </div>
       <div class="space-y-2 pt-2 border-t border-slate-800">
@@ -388,8 +388,38 @@
     function cleanAccount(a) {
       if (!a || !isSafeId(String(a.id))) return null;
       const usd = Number(a.usd);
-      return { id: String(a.id), name: cleanStr(a.name, 60), usd: Number.isFinite(usd) ? usd : 0, active: a.active !== false };
+      const o = { id: String(a.id), name: cleanStr(a.name, 60), usd: Number.isFinite(usd) ? usd : 0, active: a.active !== false };
+      if (typeof a.initialUsd === 'number' && Number.isFinite(a.initialUsd)) o.initialUsd = a.initialUsd;
+      return o;
     }
+    
+    // ===== الرصيد الابتدائي ثابت، والرصيد الحالي = الابتدائي + العمليات =====
+    function findAccFor(id, name) {
+      return state.accounts.find(a => a.id === id) || state.accounts.find(a => a.name === name);
+    }
+    function netOpsFor(acc) {
+      let n = 0;
+      for (const h of state.history) {
+        const amt = Number(h.amount) || 0;
+        if (h.type === 'transfer') {
+          if (findAccFor(h.fromId, h.fromName) === acc) n -= amt;
+          if (findAccFor(h.toId, h.toName) === acc) n += amt;
+        } else if (findAccFor(h.accountId, h.accountName) === acc) {
+          n += h.type === 'deposit' ? amt : -amt;
+        }
+      }
+      return Number(n.toFixed(2));
+    }
+    function recomputeBalances() {
+      state.accounts.forEach(a => {
+        // حساب قديم بدون رصيد ابتدائي: نستخرجه مرة واحدة من رصيده الحالي
+        if (typeof a.initialUsd !== 'number' || !Number.isFinite(a.initialUsd)) {
+          a.initialUsd = Number((Number(a.usd || 0) - netOpsFor(a)).toFixed(2));
+        }
+        a.usd = Number((a.initialUsd + netOpsFor(a)).toFixed(2));
+      });
+    }
+
     function cleanAccounts(list) { return (Array.isArray(list) ? list : []).map(cleanAccount).filter(Boolean); }
 
     function cleanOp(h) {
@@ -488,6 +518,7 @@
     }
 
     function saveState(forceOverwrite = false) {
+      recomputeBalances();
       state.updatedAt = Date.now();
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
       pushStateToCloud(forceOverwrite);
@@ -646,6 +677,7 @@
     }
 
     function renderAll() {
+      recomputeBalances();
       renderTop();
       renderSelects();
       renderHistory();
@@ -860,7 +892,7 @@
       document.getElementById('initAccountsContainer').innerHTML = state.accounts.map(acc => `
         <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-3">
           <span class="text-xs font-bold text-white">📁 ${escapeHtml(acc.name)}</span>
-          <input type="number" step="any" data-init-acc-usd="${escapeHtml(acc.id)}" value="${Number(acc.usd) || 0}" class="w-32 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1 text-xs font-extrabold text-emerald-400 num-font" />
+          <input type="number" step="any" data-init-acc-usd="${escapeHtml(acc.id)}" value="${Number(acc.initialUsd ?? acc.usd) || 0}" class="w-32 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1 text-xs font-extrabold text-emerald-400 num-font" />
         </div>
       `).join('');
       document.getElementById('initDepUsd').value = state.initialDepositUsd || 0;
@@ -875,7 +907,7 @@
     document.getElementById('saveInitValuesBtn').addEventListener('click', () => {
       state.accounts.forEach(acc => {
         const inp = document.querySelector(`input[data-init-acc-usd="${escapeHtml(acc.id)}"]`);
-        if (inp) acc.usd = Number((parseFloat(inp.value) || 0).toFixed(2));
+        if (inp) acc.initialUsd = Number((parseFloat(inp.value) || 0).toFixed(2));
       });
       state.initialDepositUsd = parseFloat(document.getElementById('initDepUsd').value) || 0;
       state.initialWithdrawUsd = parseFloat(document.getElementById('initWdUsd').value) || 0;
@@ -891,7 +923,7 @@
 
     document.getElementById('zeroEverythingBtn').addEventListener('click', () => {
       if (!confirm('تصفير جميع الأرصدة والمجاميع ومسح السجل بالكامل إلى ($0)؟')) return;
-      state.accounts.forEach(acc => acc.usd = 0);
+      state.accounts.forEach(acc => { acc.usd = 0; acc.initialUsd = 0; });
       state.history.forEach(h => { if (h.id) state.deletedIds.push(h.id); });
       state.history = [];
       state.initialDepositUsd = state.initialWithdrawUsd = state.initialExpenseUsd = 0;
