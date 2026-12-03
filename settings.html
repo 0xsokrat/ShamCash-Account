@@ -90,7 +90,7 @@
         </div>
         <div>
           <label for="secretKeyInput" class="block text-[11px] font-bold text-slate-300 mb-1">المفتاح السري (Secret Key)</label>
-          <input id="secretKeyInput" type="text" required class="w-full rounded-xl bg-slate-950 border border-slate-700 focus:border-sky-500 focus:outline-none px-3 py-2 text-xs text-white num-font" />
+          <input id="secretKeyInput" type="password" autocomplete="off" minlength="16" placeholder="16 حرف على الأقل (أحرف/أرقام/_/-)" required class="w-full rounded-xl bg-slate-950 border border-slate-700 focus:border-sky-500 focus:outline-none px-3 py-2 text-xs text-white num-font" />
         </div>
 
         <div class="grid grid-cols-3 gap-2 pt-1">
@@ -115,7 +115,7 @@
 
   <script>
     const HARDCODED_FIREBASE_URL = 'https://shamcashapp-46c89-default-rtdb.firebaseio.com';
-    const HARDCODED_SECRET_KEY   = 'my_balances';
+    const HARDCODED_SECRET_KEY   = ''; // لا تضع مفتاحاً هنا
 
     const STORAGE_KEY = 'simple_balance_mediator_v2';
     const DB_CONFIG_KEY = 'simple_balance_db_config_v1';
@@ -172,7 +172,12 @@
       const urlToUse = (dbConfig && dbConfig.dbUrl) ? dbConfig.dbUrl : HARDCODED_FIREBASE_URL;
       if (!urlToUse) return null;
       const base = urlToUse.trim().replace(/\/+$/, '');
-      const key = encodeURIComponent(((dbConfig && dbConfig.secretKey) || HARDCODED_SECRET_KEY || 'my_balances').trim());
+      const rawKey = ((dbConfig && dbConfig.secretKey) || HARDCODED_SECRET_KEY || '').trim();
+      if (!SECRET_RE.test(rawKey) || rawKey === 'my_balances') {
+        setSyncBadge('warn', '🔒 عيّن مفتاح مزامنة قوي من الإعدادات');
+        return null;
+      }
+      const key = encodeURIComponent(rawKey);
       return `${base}/shamcash_${key}.json`;
     }
 
@@ -206,6 +211,19 @@
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
     }
+
+    
+    // ===== أدوات التحقق والتنظيف (حماية من XSS وبيانات تالفة) =====
+    const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+    const SECRET_RE = /^[A-Za-z0-9_-]{16,100}$/;
+    function isSafeId(x) { return typeof x === 'string' && ID_RE.test(x); }
+    function cleanStr(v, n = 80) { return String(v == null ? '' : v).slice(0, n); }
+    function cleanAccount(a) {
+      if (!a || !isSafeId(String(a.id))) return null;
+      const usd = Number(a.usd);
+      return { id: String(a.id), name: cleanStr(a.name, 60), usd: Number.isFinite(usd) ? usd : 0, active: a.active !== false };
+    }
+    function cleanAccounts(list) { return (Array.isArray(list) ? list : []).map(cleanAccount).filter(Boolean); }
 
     async function pushStateToCloud(showNotification = false) {
       const endpoint = getCloudEndpoint();
@@ -242,9 +260,9 @@
         }
         const data = await res.json();
         if (data && Array.isArray(data.accounts)) {
-          state.accounts = data.accounts;
+          state.accounts = cleanAccounts(data.accounts);
           state.history = Array.isArray(data.history) ? data.history : [];
-          state.deletedIds = Array.isArray(data.deletedIds) ? data.deletedIds : [];
+          state.deletedIds = Array.isArray(data.deletedIds) ? data.deletedIds.filter(isSafeId).slice(-5000) : [];
           state.initialDepositUsd = Number(data.initialDepositUsd) || 0;
           state.initialWithdrawUsd = Number(data.initialWithdrawUsd) || 0;
           state.initialExpenseUsd = Number(data.initialExpenseUsd) || 0;
@@ -282,21 +300,21 @@
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <div>
               <label class="text-[10px] text-slate-400 block mb-0.5">اسم الحساب</label>
-              <input type="text" data-edit-name="${acc.id}" value="${escapeHtml(acc.name)}" class="w-full rounded-lg bg-slate-900 border border-slate-700 focus:border-sky-500 focus:outline-none px-2.5 py-1.5 text-xs font-bold text-white" />
+              <input type="text" data-edit-name="${escapeHtml(acc.id)}" value="${escapeHtml(acc.name)}" class="w-full rounded-lg bg-slate-900 border border-slate-700 focus:border-sky-500 focus:outline-none px-2.5 py-1.5 text-xs font-bold text-white" />
             </div>
             <div>
               <label class="text-[10px] text-slate-400 block mb-0.5">الرصيد الحالي ($)</label>
-              <input type="number" step="any" data-edit-usd="${acc.id}" value="${Number(acc.usd) || 0}" class="w-full rounded-lg bg-slate-900 border border-slate-700 focus:border-emerald-500 focus:outline-none px-2.5 py-1.5 text-xs font-extrabold text-emerald-400 num-font" />
+              <input type="number" step="any" data-edit-usd="${escapeHtml(acc.id)}" value="${Number(acc.usd) || 0}" class="w-full rounded-lg bg-slate-900 border border-slate-700 focus:border-emerald-500 focus:outline-none px-2.5 py-1.5 text-xs font-extrabold text-emerald-400 num-font" />
             </div>
           </div>
           <div class="flex items-center justify-between pt-1 border-t border-slate-800/70 gap-2 flex-wrap">
             <label class="flex items-center gap-1.5 cursor-pointer select-none">
-              <input type="checkbox" data-toggle-active="${acc.id}" ${acc.active ? 'checked' : ''} class="w-4 h-4 rounded accent-emerald-500 cursor-pointer" />
+              <input type="checkbox" data-toggle-active="${escapeHtml(acc.id)}" ${acc.active ? 'checked' : ''} class="w-4 h-4 rounded accent-emerald-500 cursor-pointer" />
               <span class="text-[11px] font-bold ${acc.active ? 'text-emerald-400' : 'text-slate-400'}">${acc.active ? 'مفعل في اللوحة' : 'مخفي / معطل'}</span>
             </label>
             <div class="flex items-center gap-2">
-              <button type="button" data-save-acc="${acc.id}" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[10px] font-bold text-white transition">حفظ التعديل</button>
-              <button type="button" data-delete-acc="${acc.id}" class="px-2.5 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600/40 text-[10px] font-bold text-rose-400 transition">حذف</button>
+              <button type="button" data-save-acc="${escapeHtml(acc.id)}" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[10px] font-bold text-white transition">حفظ التعديل</button>
+              <button type="button" data-delete-acc="${escapeHtml(acc.id)}" class="px-2.5 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600/40 text-[10px] font-bold text-rose-400 transition">حذف</button>
             </div>
           </div>
         `;
@@ -345,6 +363,7 @@
         const id = delBtn.getAttribute('data-delete-acc');
         const acc = state.accounts.find(a => a.id === id);
         if (!acc) return;
+        if (state.history.some(h => h.accountId === id || h.fromId === id || h.toId === id)) { showToast('⚠️ للحساب عمليات مسجلة، عطّله بدل حذفه'); return; }
         if (!confirm(`هل أنت متأكد من حذف حساب "${acc.name}"؟`)) return;
         state.accounts = state.accounts.filter(a => a.id !== id);
         saveAndSync();
@@ -370,9 +389,11 @@
 
     document.getElementById('cloudConfigForm').addEventListener('submit', e => {
       e.preventDefault();
+      const sk = document.getElementById('secretKeyInput').value.trim();
+      if (!SECRET_RE.test(sk) || sk === 'my_balances') { showToast('⚠️ المفتاح ضعيف: 16 حرفاً على الأقل (A-Z a-z 0-9 _ -)'); return; }
       dbConfig = {
         dbUrl: document.getElementById('dbUrlInput').value.trim(),
-        secretKey: document.getElementById('secretKeyInput').value.trim() || 'my_balances'
+        secretKey: document.getElementById('secretKeyInput').value.trim()
       };
       try { localStorage.setItem(DB_CONFIG_KEY, JSON.stringify(dbConfig)); } catch (err) {}
       showToast('تم حفظ إعدادات السحابة ✓');
