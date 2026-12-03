@@ -386,6 +386,7 @@
     function cleanOp(h) {
       if (!h || !isSafeId(String(h.id))) return null;
       const amount = Number(h.amount);
+      if (h.currency && String(h.currency).toUpperCase() !== 'USD') return null; // تجاهل عمليات الليرة
       if (!['deposit', 'withdraw', 'expense', 'transfer'].includes(h.type) || !Number.isFinite(amount) || amount <= 0) return null;
       const dateRe = /^\d{4}-\d{2}-\d{2}$/;
       const o = {
@@ -1177,7 +1178,9 @@
       reader.onload = ev => {
         try {
           const parsed = JSON.parse(ev.target.result);
-          const imp = parsed.state || parsed;
+          let imp = parsed.state || parsed;
+          const wrapKey = Object.keys(imp || {}).find(k => k.indexOf('shamcash_') === 0);
+          if (wrapKey && !Array.isArray(imp.history)) imp = imp[wrapKey]; // ملف تصدير Firebase
           if (!imp || !Array.isArray(imp.history)) { showToast('⚠️ ملف غير صالح'); return; }
           if (!confirm('استعادة هذه النسخة الاحتياطية بالكامل ومزامنتها مع Firebase؟')) { e.target.value = ''; return; }
 
