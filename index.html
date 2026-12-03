@@ -1117,7 +1117,7 @@
       navigator.clipboard.writeText(txt).then(() => showToast(`تم نسخ تقرير ${d} ✓`));
     });
 
-    // النسخ الاحتياطي والاستيراد
+    // النسخ الاحتياطي والاستيراد الكامل
     document.getElementById('downloadBackupJsonBtn').addEventListener('click', () => {
       const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), state }, null, 2)], { type: 'application/json;charset=utf-8' });
       const url = URL.createObjectURL(blob);
@@ -1138,14 +1138,28 @@
           const parsed = JSON.parse(ev.target.result);
           const imp = parsed.state || parsed;
           if (!imp || !Array.isArray(imp.history)) { showToast('⚠️ ملف غير صالح'); return; }
-          const existingIds = new Set(state.history.map(h => h.id));
-          let added = 0;
-          imp.history.forEach(op => {
-            if (op && op.id && !existingIds.has(op.id)) { state.history.push(op); added++; }
-          });
-          state.history.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
-          saveState(true); renderAll();
-          showToast(`تم حمل ودمج ${added} عملية ✓`);
+          if (!confirm('استعادة هذه النسخة الاحتياطية بالكامل ومزامنتها مع Firebase؟')) { e.target.value = ''; return; }
+
+          if (Array.isArray(imp.accounts) && imp.accounts.length) {
+            state.accounts = imp.accounts.map(a => ({
+              id: a.id,
+              name: a.name,
+              usd: Number(a.usd) || 0,
+              active: a.active !== false
+            }));
+          }
+          state.initialDepositUsd = Number(imp.initialDepositUsd) || 0;
+          state.initialWithdrawUsd = Number(imp.initialWithdrawUsd) || 0;
+          state.initialExpenseUsd = Number(imp.initialExpenseUsd) || 0;
+          state.deletedIds = Array.isArray(imp.deletedIds) ? imp.deletedIds.slice(-500) : [];
+          state.history = imp.history
+            .filter(op => op && op.id)
+            .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+
+          saveState(true);
+          renderAll();
+          updateDuplicateHint();
+          showToast(`تمت استعادة ${state.history.length} عملية ومزامنتها ✓`);
         } catch (err) { showToast('⚠️ خطأ بقراءة الملف'); }
         e.target.value = '';
       };
