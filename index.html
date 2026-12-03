@@ -270,7 +270,7 @@
 
   <script>
     const HARDCODED_FIREBASE_URL = 'https://shamcashapp-46c89-default-rtdb.firebaseio.com';
-    const HARDCODED_SECRET_KEY   = 'my_balances';
+    const HARDCODED_SECRET_KEY   = ''; // لا تضع مفتاحاً هنا: يُدخَل من صفحة الإعدادات
     const STORAGE_KEY = 'simple_balance_mediator_v2';
     const DB_CONFIG_KEY = 'simple_balance_db_config_v1';
 
@@ -346,7 +346,12 @@
       const urlToUse = (dbConfig && dbConfig.dbUrl) ? dbConfig.dbUrl : HARDCODED_FIREBASE_URL;
       if (!urlToUse) return null;
       const base = urlToUse.trim().replace(/\/+$/, '');
-      const key = encodeURIComponent(((dbConfig && dbConfig.secretKey) || HARDCODED_SECRET_KEY || 'my_balances').trim());
+      const rawKey = ((dbConfig && dbConfig.secretKey) || HARDCODED_SECRET_KEY || '').trim();
+      if (!SECRET_RE.test(rawKey) || rawKey === 'my_balances') {
+        setSyncBadge('warn', '🔒 عيّن مفتاح مزامنة قوي من الإعدادات');
+        return null;
+      }
+      const key = encodeURIComponent(rawKey);
       return `${base}/shamcash_${key}.json`;
     }
 
@@ -363,6 +368,41 @@
         badge.className = 'text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/30';
         badge.textContent = text || '⚠️ غير متصل';
       }
+    }
+
+    
+    // ===== أدوات التحقق والتنظيف (حماية من XSS وبيانات تالفة) =====
+    const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+    const SECRET_RE = /^[A-Za-z0-9_-]{16,100}$/;
+    function isSafeId(x) { return typeof x === 'string' && ID_RE.test(x); }
+    function cleanStr(v, n = 80) { return String(v == null ? '' : v).slice(0, n); }
+    function cleanAccount(a) {
+      if (!a || !isSafeId(String(a.id))) return null;
+      const usd = Number(a.usd);
+      return { id: String(a.id), name: cleanStr(a.name, 60), usd: Number.isFinite(usd) ? usd : 0, active: a.active !== false };
+    }
+    function cleanAccounts(list) { return (Array.isArray(list) ? list : []).map(cleanAccount).filter(Boolean); }
+
+    function cleanOp(h) {
+      if (!h || !isSafeId(String(h.id))) return null;
+      const amount = Number(h.amount);
+      if (!['deposit', 'withdraw', 'expense', 'transfer'].includes(h.type) || !Number.isFinite(amount) || amount <= 0) return null;
+      const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+      const o = {
+        id: String(h.id), createdAt: Number(h.createdAt) || 0,
+        date: dateRe.test(h.date || '') ? h.date : getLocalTodayStr(),
+        timeStr: /^\d{2}:\d{2}$/.test(h.timeStr || '') ? h.timeStr : '',
+        type: h.type, amount, currency: 'USD', opNumber: cleanStr(h.opNumber || h.note, 60)
+      };
+      if (h.type === 'transfer') { o.fromId = cleanStr(h.fromId, 64); o.fromName = cleanStr(h.fromName, 60); o.toId = cleanStr(h.toId, 64); o.toName = cleanStr(h.toName, 60); }
+      else { o.accountId = cleanStr(h.accountId, 64); o.accountName = cleanStr(h.accountName, 60); }
+      if (dateRe.test(h.shiftDate || '')) o.shiftDate = h.shiftDate;
+      if (h.excludeFromTotal) o.excludeFromTotal = true;
+      return o;
+    }
+    function newOpId(now) {
+      const r = (window.crypto && crypto.randomUUID) ? crypto.randomUUID().slice(0, 8) : Math.random().toString(36).slice(2, 10);
+      return `h_${now}_${r}`;
     }
 
     async function pushStateToCloud(forceOverwrite = false) {
@@ -402,13 +442,13 @@
 
         const deletedSet = new Set([
           ...(Array.isArray(state.deletedIds) ? state.deletedIds : []),
-          ...(Array.isArray(cloudData.deletedIds) ? cloudData.deletedIds : [])
+          ...(Array.isArray(cloudData.deletedIds) ? cloudData.deletedIds.filter(isSafeId) : [])
         ]);
-        state.deletedIds = Array.from(deletedSet).slice(-500);
+        state.deletedIds = Array.from(deletedSet).slice(-5000);
 
         const cloudIsNewer = (Number(cloudData.updatedAt) || 0) >= (Number(state.updatedAt) || 0);
         const mergedMap = new Map();
-        const cloudHist = Array.isArray(cloudData.history) ? cloudData.history : [];
+        const cloudHist = Array.isArray(cloudData.history) ? cloudData.history.map(cleanOp).filter(Boolean) : [];
         const localHist = Array.isArray(state.history) ? state.history : [];
 
         (cloudIsNewer ? [localHist, cloudHist] : [cloudHist, localHist]).forEach(list => {
@@ -420,7 +460,7 @@
         state.history = Array.from(mergedMap.values()).sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
 
         if (cloudIsNewer) {
-          state.accounts = cloudData.accounts;
+          state.accounts = cleanAccounts(cloudData.accounts);
           state.initialDepositUsd = Number(cloudData.initialDepositUsd) || 0;
           state.initialWithdrawUsd = Number(cloudData.initialWithdrawUsd) || 0;
           state.initialExpenseUsd = Number(cloudData.initialExpenseUsd) || 0;
@@ -506,7 +546,7 @@
           <div class="bg-slate-900 border border-slate-800 rounded-lg p-2 flex items-center justify-between gap-2">
             <div class="space-y-0.5">
               <div class="font-bold text-white"><span class="text-amber-300">${getTypeLabelAr(m.type)}</span> • <span class="num-font">${formatUsd(m.amount)}</span></div>
-              <div class="text-[11px] text-slate-400">حساب: ${accLabel} • 📅 <span class="num-font">${getItemDate(m)}</span>${m.timeStr ? ` <span class="num-font">(${m.timeStr})</span>` : ''}</div>
+              <div class="text-[11px] text-slate-400">حساب: ${accLabel} • 📅 <span class="num-font">${escapeHtml(getItemDate(m))}</span>${m.timeStr ? ` <span class="num-font">(${escapeHtml(m.timeStr)})</span>` : ''}</div>
             </div>
           </div>
         `;
@@ -626,7 +666,7 @@
       ['opAccount', 'fromAccount', 'toAccount'].forEach((id, idx) => {
         const sel = document.getElementById(id);
         const prev = sel.value;
-        sel.innerHTML = activeAccs.map(acc => `<option value="${acc.id}">${escapeHtml(acc.name)} (${formatUsd(acc.usd)})</option>`).join('');
+        sel.innerHTML = activeAccs.map(acc => `<option value="${escapeHtml(acc.id)}">${escapeHtml(acc.name)} (${formatUsd(acc.usd)})</option>`).join('');
         if (prev && activeAccs.some(a => a.id === prev)) sel.value = prev;
         else if (idx === 2 && activeAccs.length > 1) sel.value = activeAccs[1].id;
       });
@@ -646,7 +686,7 @@
         <button type="button" data-tab-acc-id="ALL" class="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${selectedHistoryAccId === 'ALL' ? 'bg-sky-600 text-white shadow' : 'bg-slate-950 text-slate-400 border border-slate-800'}">🌐 كل الحسابات (${allHistory.length})</button>
         ${activeAccs.map(acc => {
           const c = allHistory.filter(h => doesItemBelongToAccount(h, acc)).length;
-          return `<button type="button" data-tab-acc-id="${acc.id}" class="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${selectedHistoryAccId === acc.id ? 'bg-sky-600 text-white shadow' : 'bg-slate-950 text-slate-400 border border-slate-800'}">📁 ${escapeHtml(acc.name)} (${c})</button>`;
+          return `<button type="button" data-tab-acc-id="${escapeHtml(acc.id)}" class="px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition ${selectedHistoryAccId === acc.id ? 'bg-sky-600 text-white shadow' : 'bg-slate-950 text-slate-400 border border-slate-800'}">📁 ${escapeHtml(acc.name)} (${c})</button>`;
         }).join('')}
       `;
 
@@ -715,11 +755,11 @@
                 <span class="font-extrabold text-white num-font">${formatUsd(h.amount)}</span>
                 <span class="text-slate-400 text-[11px]">(${desc})</span>
                 ${refVal ? `<span class="text-sky-300 bg-sky-500/10 px-1.5 py-0.5 rounded text-[10px] num-font">#${escapeHtml(refVal)}</span>` : ''}
-                ${h.timeStr ? `<span class="text-slate-500 text-[10px] num-font">🕒 ${h.timeStr}</span>` : ''}
+                ${h.timeStr ? `<span class="text-slate-500 text-[10px] num-font">🕒 ${escapeHtml(h.timeStr)}</span>` : ''}
               </div>
               <div class="flex items-center gap-2 whitespace-nowrap">
-                <button type="button" data-edit-id="${h.id}" class="text-[10px] text-sky-400 hover:underline font-semibold">✏️ تعديل</button>
-                <button type="button" data-undo-id="${h.id}" class="text-[10px] text-rose-400 hover:underline font-semibold">حذف</button>
+                <button type="button" data-edit-id="${escapeHtml(h.id)}" class="text-[10px] text-sky-400 hover:underline font-semibold">✏️ تعديل</button>
+                <button type="button" data-undo-id="${escapeHtml(h.id)}" class="text-[10px] text-rose-400 hover:underline font-semibold">حذف</button>
               </div>
             </div>
           `;
@@ -729,10 +769,10 @@
           <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-3 space-y-2">
             <div class="border-b border-slate-800 pb-2 space-y-1.5">
               <div class="flex items-center justify-between gap-2 flex-wrap">
-                <span class="text-xs font-extrabold text-sky-400 num-font">📅 ${day}</span>
+                <span class="text-xs font-extrabold text-sky-400 num-font">📅 ${escapeHtml(day)}</span>
                 <div class="flex items-center gap-1.5">
-                  <button type="button" data-move-day="${day}" class="text-[10px] bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-bold transition">📅 تغيير تاريخ اليوم</button>
-                  <button type="button" data-quick-export-day="${day}" class="text-[10px] bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 px-2 py-0.5 rounded font-bold transition">📥 تصدير</button>
+                  <button type="button" data-move-day="${escapeHtml(day)}" class="text-[10px] bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 px-2 py-0.5 rounded font-bold transition">📅 تغيير تاريخ اليوم</button>
+                  <button type="button" data-quick-export-day="${escapeHtml(day)}" class="text-[10px] bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 px-2 py-0.5 rounded font-bold transition">📥 تصدير</button>
                 </div>
               </div>
               <div class="flex items-center gap-3 text-[11px] font-bold flex-wrap">
@@ -760,7 +800,7 @@
       document.getElementById('initAccountsContainer').innerHTML = state.accounts.map(acc => `
         <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-3">
           <span class="text-xs font-bold text-white">📁 ${escapeHtml(acc.name)}</span>
-          <input type="number" step="any" data-init-acc-usd="${acc.id}" value="${Number(acc.usd) || 0}" class="w-32 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1 text-xs font-extrabold text-emerald-400 num-font" />
+          <input type="number" step="any" data-init-acc-usd="${escapeHtml(acc.id)}" value="${Number(acc.usd) || 0}" class="w-32 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1 text-xs font-extrabold text-emerald-400 num-font" />
         </div>
       `).join('');
       document.getElementById('initDepUsd').value = state.initialDepositUsd || 0;
@@ -774,7 +814,7 @@
 
     document.getElementById('saveInitValuesBtn').addEventListener('click', () => {
       state.accounts.forEach(acc => {
-        const inp = document.querySelector(`input[data-init-acc-usd="${acc.id}"]`);
+        const inp = document.querySelector(`input[data-init-acc-usd="${escapeHtml(acc.id)}"]`);
         if (inp) acc.usd = Number((parseFloat(inp.value) || 0).toFixed(2));
       });
       state.initialDepositUsd = parseFloat(document.getElementById('initDepUsd').value) || 0;
@@ -851,13 +891,13 @@
         if (!fAcc || !tAcc) return;
         fAcc.usd = Number((Number(fAcc.usd || 0) - amount).toFixed(2));
         tAcc.usd = Number((Number(tAcc.usd || 0) + amount).toFixed(2));
-        state.history.unshift({ id: `h_${now}_${Math.floor(Math.random()*1000)}`, createdAt: now, date: selectedDate, timeStr: timeVal, type: 'transfer', amount, currency: 'USD', opNumber, fromId: fAcc.id, fromName: fAcc.name, toId: tAcc.id, toName: tAcc.name });
+        state.history.unshift({ id: newOpId(now), createdAt: now, date: selectedDate, timeStr: timeVal, type: 'transfer', amount, currency: 'USD', opNumber, fromId: fAcc.id, fromName: fAcc.name, toId: tAcc.id, toName: tAcc.name });
       } else {
         const acc = state.accounts.find(a => a.id === accountId);
         if (!acc) return;
         const delta = mode === 'deposit' ? amount : -amount;
         acc.usd = Number((Number(acc.usd || 0) + delta).toFixed(2));
-        state.history.unshift({ id: `h_${now}_${Math.floor(Math.random()*1000)}`, createdAt: now, date: selectedDate, timeStr: timeVal, type: mode, amount, currency: 'USD', opNumber, accountId: acc.id, accountName: acc.name });
+        state.history.unshift({ id: newOpId(now), createdAt: now, date: selectedDate, timeStr: timeVal, type: mode, amount, currency: 'USD', opNumber, accountId: acc.id, accountName: acc.name });
       }
 
       saveState(); renderAll();
@@ -972,6 +1012,7 @@
       if (!item) return;
 
       const newAmt = parseFloat(document.getElementById('editOpAmount').value);
+      if (!Number.isFinite(newAmt) || newAmt <= 0) { showToast('⚠️ أدخل مبلغاً صحيحاً أكبر من صفر'); return; }
       const diff = newAmt - Number(item.amount || 0);
       if (diff !== 0) {
         if (item.type === 'transfer') {
@@ -1141,19 +1182,14 @@
           if (!confirm('استعادة هذه النسخة الاحتياطية بالكامل ومزامنتها مع Firebase؟')) { e.target.value = ''; return; }
 
           if (Array.isArray(imp.accounts) && imp.accounts.length) {
-            state.accounts = imp.accounts.map(a => ({
-              id: a.id,
-              name: a.name,
-              usd: Number(a.usd) || 0,
-              active: a.active !== false
-            }));
+            state.accounts = cleanAccounts(imp.accounts);
           }
           state.initialDepositUsd = Number(imp.initialDepositUsd) || 0;
           state.initialWithdrawUsd = Number(imp.initialWithdrawUsd) || 0;
           state.initialExpenseUsd = Number(imp.initialExpenseUsd) || 0;
-          state.deletedIds = Array.isArray(imp.deletedIds) ? imp.deletedIds.slice(-500) : [];
+          state.deletedIds = Array.isArray(imp.deletedIds) ? imp.deletedIds.filter(isSafeId).slice(-5000) : [];
           state.history = imp.history
-            .filter(op => op && op.id)
+            .map(cleanOp).filter(Boolean)
             .sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
 
           saveState(true);
