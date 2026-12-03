@@ -135,6 +135,15 @@
 
     let state = loadState();
     let dbConfig = loadDbConfig();
+    // فتح الرابط مرة واحدة بالشكل: الصفحة#k=المفتاح يحفظ المفتاح على هذا الجهاز ثم يخفيه من الرابط
+    (function () {
+      const m = location.hash.match(/^#k=([A-Za-z0-9_-]{16,100})$/);
+      if (!m || m[1] === 'my_balances') return;
+      dbConfig = { dbUrl: (dbConfig && dbConfig.dbUrl) || HARDCODED_FIREBASE_URL, secretKey: m[1] };
+      try { localStorage.setItem(DB_CONFIG_KEY, JSON.stringify(dbConfig)); } catch (e) {}
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+    })();
+
 
     function loadState() {
       try {
@@ -221,8 +230,38 @@
     function cleanAccount(a) {
       if (!a || !isSafeId(String(a.id))) return null;
       const usd = Number(a.usd);
-      return { id: String(a.id), name: cleanStr(a.name, 60), usd: Number.isFinite(usd) ? usd : 0, active: a.active !== false };
+      const o = { id: String(a.id), name: cleanStr(a.name, 60), usd: Number.isFinite(usd) ? usd : 0, active: a.active !== false };
+      if (typeof a.initialUsd === 'number' && Number.isFinite(a.initialUsd)) o.initialUsd = a.initialUsd;
+      return o;
     }
+    
+    // ===== الرصيد الابتدائي ثابت، والرصيد الحالي = الابتدائي + العمليات =====
+    function findAccFor(id, name) {
+      return state.accounts.find(a => a.id === id) || state.accounts.find(a => a.name === name);
+    }
+    function netOpsFor(acc) {
+      let n = 0;
+      for (const h of state.history) {
+        const amt = Number(h.amount) || 0;
+        if (h.type === 'transfer') {
+          if (findAccFor(h.fromId, h.fromName) === acc) n -= amt;
+          if (findAccFor(h.toId, h.toName) === acc) n += amt;
+        } else if (findAccFor(h.accountId, h.accountName) === acc) {
+          n += h.type === 'deposit' ? amt : -amt;
+        }
+      }
+      return Number(n.toFixed(2));
+    }
+    function recomputeBalances() {
+      state.accounts.forEach(a => {
+        // حساب قديم بدون رصيد ابتدائي: نستخرجه مرة واحدة من رصيده الحالي
+        if (typeof a.initialUsd !== 'number' || !Number.isFinite(a.initialUsd)) {
+          a.initialUsd = Number((Number(a.usd || 0) - netOpsFor(a)).toFixed(2));
+        }
+        a.usd = Number((a.initialUsd + netOpsFor(a)).toFixed(2));
+      });
+    }
+
     function cleanAccounts(list) { return (Array.isArray(list) ? list : []).map(cleanAccount).filter(Boolean); }
 
     async function pushStateToCloud(showNotification = false) {
@@ -284,6 +323,7 @@
     }
 
     function renderAccounts() {
+      recomputeBalances();
       const container = document.getElementById('accountsListContainer');
       document.getElementById('accountsCountBadge').textContent = `${state.accounts.length} حسابات`;
       container.innerHTML = '';
@@ -303,8 +343,8 @@
               <input type="text" data-edit-name="${escapeHtml(acc.id)}" value="${escapeHtml(acc.name)}" class="w-full rounded-lg bg-slate-900 border border-slate-700 focus:border-sky-500 focus:outline-none px-2.5 py-1.5 text-xs font-bold text-white" />
             </div>
             <div>
-              <label class="text-[10px] text-slate-400 block mb-0.5">الرصيد الحالي ($)</label>
-              <input type="number" step="any" data-edit-usd="${escapeHtml(acc.id)}" value="${Number(acc.usd) || 0}" class="w-full rounded-lg bg-slate-900 border border-slate-700 focus:border-emerald-500 focus:outline-none px-2.5 py-1.5 text-xs font-extrabold text-emerald-400 num-font" />
+              <label class="text-[10px] text-slate-400 block mb-0.5">الرصيد الابتدائي ($) • الحالي: <span class="num-font">${Number(acc.usd) || 0}</span></label>
+              <input type="number" step="any" data-edit-usd="${escapeHtml(acc.id)}" value="${Number(acc.initialUsd ?? acc.usd) || 0}" class="w-full rounded-lg bg-slate-900 border border-slate-700 focus:border-emerald-500 focus:outline-none px-2.5 py-1.5 text-xs font-extrabold text-emerald-400 num-font" />
             </div>
           </div>
           <div class="flex items-center justify-between pt-1 border-t border-slate-800/70 gap-2 flex-wrap">
@@ -332,6 +372,7 @@
         id: 'acc_' + Date.now(),
         name,
         usd: Number(usd.toFixed(2)),
+        initialUsd: Number(usd.toFixed(2)),
         active: true
       });
 
@@ -351,7 +392,7 @@
         const nameIn = document.querySelector(`input[data-edit-name="${id}"]`);
         const usdIn = document.querySelector(`input[data-edit-usd="${id}"]`);
         if (nameIn && nameIn.value.trim()) acc.name = nameIn.value.trim();
-        if (usdIn) acc.usd = Number((parseFloat(usdIn.value) || 0).toFixed(2));
+        if (usdIn) acc.initialUsd = Number((parseFloat(usdIn.value) || 0).toFixed(2));
         saveAndSync();
         renderAccounts();
         showToast('تم حفظ تعديل الحساب ومزامنته ✓');
