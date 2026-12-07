@@ -159,7 +159,7 @@
         </div>
         <div id="activeAccountsList" class="grid grid-cols-1 gap-1.5"></div>
       </div>
-      <div class="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800/80">
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-800/80">
         <div class="bg-slate-950/70 border border-emerald-500/20 rounded-xl p-2.5">
           <span class="text-[10px] text-slate-400 font-bold block">➕ الإيداعات</span>
           <span id="allTimeTotalDepositsUsd" class="text-sm sm:text-base font-extrabold text-emerald-400 num-font block mt-0.5">$0</span>
@@ -171,6 +171,10 @@
         <div class="bg-slate-950/70 border border-amber-500/20 rounded-xl p-2.5">
           <span class="text-[10px] text-slate-400 font-bold block">💸 المصروفات</span>
           <span id="allTimeTotalExpensesUsd" class="text-sm sm:text-base font-extrabold text-amber-400 num-font block mt-0.5">$0</span>
+        </div>
+        <div class="bg-slate-950/70 border border-fuchsia-500/20 rounded-xl p-2.5">
+          <span class="text-[10px] text-slate-400 font-bold block">🚫 سحوبات مستثناة</span>
+          <span id="allTimeExcludedWithdrawsUsd" class="text-sm sm:text-base font-extrabold text-fuchsia-300 num-font block mt-0.5">$0</span>
         </div>
       </div>
     </section>
@@ -220,6 +224,11 @@
           <input id="opOpNumber" type="text" placeholder="مثال: 1024 أو سبب المصروف..." class="w-full rounded-xl bg-slate-950 border border-slate-700 focus:border-amber-500 focus:outline-none px-3 py-2 text-xs text-white num-font" />
           <div id="dupHintBanner" class="hidden mt-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] font-bold text-amber-300"></div>
         </div>
+
+        <label id="excludeWdBox" class="hidden flex items-center gap-2 px-3 py-2 rounded-xl bg-fuchsia-500/10 border border-fuchsia-500/30 text-[11px] font-bold text-fuchsia-300 cursor-pointer">
+          <input id="excludeWdChk" type="checkbox" class="w-4 h-4 accent-fuchsia-500" />
+          استثناء من مجموع السحوبات (يخصم من الرصيد ويظهر بخانة لحاله)
+        </label>
 
         <button id="submitOpBtn" type="submit" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md transition">تأكيد الإيداع وتحديث الرصيد</button>
       </form>
@@ -420,6 +429,18 @@
       });
     }
 
+        // نرسل للسحابة الحقول المسموحة فقط (حقول النسخة القديمة كانت ترفضها قواعد Firebase)
+    function cloudPayload() {
+      return {
+        accounts: state.accounts,
+        history: state.history || [],
+        deletedIds: state.deletedIds || [],
+        initialDepositUsd: Number(state.initialDepositUsd) || 0,
+        initialWithdrawUsd: Number(state.initialWithdrawUsd) || 0,
+        initialExpenseUsd: Number(state.initialExpenseUsd) || 0,
+        updatedAt: state.updatedAt
+      };
+    }
     function cleanAccounts(list) { return (Array.isArray(list) ? list : []).map(cleanAccount).filter(Boolean); }
 
     function cleanOp(h) {
@@ -456,7 +477,7 @@
         const res = await fetch(endpoint, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(state)
+          body: JSON.stringify(cloudPayload())
         });
         setSyncBadge(res.ok ? 'ok' : 'warn', res.ok ? '☁️ متزامن تلقائياً' : '⚠️ خطأ مزامنة');
       } catch (e) {
@@ -662,17 +683,18 @@
     }
 
     function computeFinalTotals() {
-      let dep = 0, wd = 0, exp = 0;
+      let dep = 0, wd = 0, exp = 0, exWd = 0;
       (state.history || []).forEach(h => {
         const amt = Number(h.amount) || 0;
         if (h.type === 'deposit') dep += amt;
-        else if (h.type === 'withdraw') wd += amt;
+        else if (h.type === 'withdraw') { if (h.excludeFromTotal) exWd += amt; else wd += amt; }
         else if (h.type === 'expense') exp += amt;
       });
       return {
         depUsd: Number(((Number(state.initialDepositUsd) || 0) + dep).toFixed(2)),
         wdUsd: Number(((Number(state.initialWithdrawUsd) || 0) + wd).toFixed(2)),
-        expUsd: Number(((Number(state.initialExpenseUsd) || 0) + exp).toFixed(2))
+        expUsd: Number(((Number(state.initialExpenseUsd) || 0) + exp).toFixed(2)),
+        exWdUsd: Number(exWd.toFixed(2))
       };
     }
 
@@ -692,6 +714,7 @@
       const totals = computeFinalTotals();
       document.getElementById('allTimeTotalDepositsUsd').textContent = formatUsd(totals.depUsd);
       document.getElementById('allTimeTotalWithdrawsUsd').textContent = formatUsd(totals.wdUsd);
+      document.getElementById('allTimeExcludedWithdrawsUsd').textContent = formatUsd(totals.exWdUsd);
       document.getElementById('allTimeTotalExpensesUsd').textContent = formatUsd(totals.expUsd);
 
       const list = document.getElementById('activeAccountsList');
@@ -772,11 +795,11 @@
 
       container.innerHTML = Object.keys(daysMap).sort().reverse().map(day => {
         const items = daysMap[day];
-        let dDep = 0, dWd = 0, dExp = 0, cDep = 0, cWd = 0;
+        let dDep = 0, dWd = 0, dExp = 0, dExW = 0, cDep = 0, cWd = 0;
         items.forEach(op => {
           const a = Number(op.amount) || 0;
           if (op.type === 'deposit') { dDep += a; cDep++; }
-          else if (op.type === 'withdraw') { dWd += a; cWd++; }
+          else if (op.type === 'withdraw') { if (op.excludeFromTotal) dExW += a; else { dWd += a; cWd++; } }
           else if (op.type === 'expense') dExp += a;
         });
 
@@ -786,7 +809,7 @@
         const rowsHtml = items.map(h => {
           let badge = '', desc = '';
           if (h.type === 'deposit') { badge = `<span class="text-emerald-400 font-bold">➕ إيداع</span>`; desc = `حساب: ${escapeHtml(h.accountName)}`; }
-          else if (h.type === 'withdraw') { badge = `<span class="text-rose-400 font-bold">➖ سحب</span>`; desc = `حساب: ${escapeHtml(h.accountName)}`; }
+          else if (h.type === 'withdraw') { badge = `<span class="text-rose-400 font-bold">➖ سحب</span>${h.excludeFromTotal ? ' <span class="text-[10px] bg-fuchsia-500/20 text-fuchsia-300 px-1.5 rounded">مستثنى</span>' : ''}`; desc = `حساب: ${escapeHtml(h.accountName)}`; }
           else if (h.type === 'expense') { badge = `<span class="text-amber-400 font-bold">💸 مصروف</span>`; desc = `من: ${escapeHtml(h.accountName)}`; }
           else { badge = `<span class="text-sky-400 font-bold">🔄 نقل</span>`; desc = `${escapeHtml(h.fromName)} ← ${escapeHtml(h.toName)}`; }
           const refVal = h.opNumber || h.note || '';
@@ -820,6 +843,7 @@
               <div class="flex items-center gap-3 text-[11px] font-bold flex-wrap">
                 <span class="text-emerald-400">➕ إيداع: <strong class="num-font">${formatUsd(dDep)}</strong> <span class="bg-emerald-500/20 text-emerald-300 text-[10px] px-1.5 py-0.5 rounded-full num-font">${cDep} عملية</span></span>
                 <span class="text-rose-400">➖ سحب: <strong class="num-font">${formatUsd(dWd)}</strong> <span class="bg-rose-500/20 text-rose-300 text-[10px] px-1.5 py-0.5 rounded-full num-font">${cWd} عملية</span></span>
+                ${dExW > 0 ? `<span class="text-fuchsia-300">🚫 سحب مستثنى: <strong class="num-font">${formatUsd(dExW)}</strong></span>` : ''}
                 ${dExp > 0 ? `<span class="text-amber-400">💸 مصروف: <strong class="num-font">${formatUsd(dExp)}</strong></span>` : ''}
               </div>
               <div class="bg-sky-500/10 border border-sky-500/25 rounded-lg px-2.5 py-1 flex items-center justify-between text-[11px]">
@@ -877,7 +901,7 @@
         <div class="flex gap-1.5 overflow-x-auto pb-1">
           ${days.map(d => {
             let c1 = 0, c2 = 0;
-            daysMap[d].forEach(op => { if (op.type === 'deposit') c1++; else if (op.type === 'withdraw') c2++; });
+            daysMap[d].forEach(op => { if (op.type === 'deposit') c1++; else if (op.type === 'withdraw' && !op.excludeFromTotal) c2++; });
             return `<button type="button" data-goto-day="${escapeHtml(d)}" class="shrink-0 px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-bold text-white whitespace-nowrap">
               <span class="num-font">${escapeHtml(d)}</span>
               <span class="text-emerald-400 num-font">➕${c1}</span>
@@ -948,6 +972,8 @@
           : 'py-2 px-1 rounded-xl text-[11px] sm:text-xs font-bold transition text-slate-400 hover:text-white hover:bg-slate-800';
       });
       document.getElementById('singleAccountBox').classList.toggle('hidden', mode === 'transfer');
+      document.getElementById('excludeWdBox').classList.toggle('hidden', mode !== 'withdraw');
+      if (mode !== 'withdraw') document.getElementById('excludeWdChk').checked = false;
       document.getElementById('transferAccountsBox').classList.toggle('hidden', mode !== 'transfer');
       if (styles[mode][1]) document.getElementById('singleAccountLabel').textContent = styles[mode][1];
       document.getElementById('opNumberLabel').textContent = styles[mode][2];
@@ -989,7 +1015,7 @@
         if (!acc) return;
         const delta = mode === 'deposit' ? amount : -amount;
         acc.usd = Number((Number(acc.usd || 0) + delta).toFixed(2));
-        state.history.unshift({ id: newOpId(now), createdAt: now, date: selectedDate, timeStr: timeVal, type: mode, amount, currency: 'USD', opNumber, accountId: acc.id, accountName: acc.name });
+        state.history.unshift({ id: newOpId(now), createdAt: now, date: selectedDate, timeStr: timeVal, type: mode, amount, currency: 'USD', opNumber, ...(mode === 'withdraw' && document.getElementById('excludeWdChk').checked ? { excludeFromTotal: true } : {}), accountId: acc.id, accountName: acc.name });
       }
 
       saveState(); renderAll();
@@ -1162,7 +1188,8 @@
       const cumDepUpToDay = depCumMap[selectedDate] !== undefined ? depCumMap[selectedDate] : 0;
 
       const deps = dayOps.filter(o => o.type === 'deposit');
-      const wds = dayOps.filter(o => o.type === 'withdraw');
+      const wds = dayOps.filter(o => o.type === 'withdraw' && !o.excludeFromTotal);
+      const exWds = dayOps.filter(o => o.type === 'withdraw' && o.excludeFromTotal);
       const exps = dayOps.filter(o => o.type === 'expense');
       const trs = dayOps.filter(o => o.type === 'transfer');
 
@@ -1176,6 +1203,7 @@
       txt += `• عدد الإيداعات: ${deps.length} | مجموع إيداعات اليوم: ${formatUsd(sumDep)}\n`;
       txt += `• 📊 مجموع الإيداعات لحد هذا اليوم: ${formatUsd(cumDepUpToDay)}\n`;
       txt += `• عدد السحوبات: ${wds.length} | مجموع السحوبات: ${formatUsd(sumWd)}\n`;
+      if (exWds.length) txt += `• سحوبات مستثناة: ${exWds.length} | مجموعها: ${formatUsd(exWds.reduce((a, o) => a + (Number(o.amount) || 0), 0))}\n`;
       if (exps.length) txt += `• عدد المصروفات: ${exps.length} | مجموع المصروفات: ${formatUsd(sumExp)}\n`;
       txt += `• صافي حركة اليوم: ${formatUsd(sumDep - sumWd - sumExp)}\n`;
       txt += `• 💰 إجمالي الرصيد بنهاية اليوم: ${formatUsd(endOfDayBalance)}\n`;
@@ -1235,6 +1263,7 @@
       full += `• 💰 إجمالي الرصيد الحالي: ${formatUsd(currentTotalBal)}\n`;
       full += `• إجمالي الإيداعات: ${formatUsd(totals.depUsd)}\n`;
       full += `• إجمالي السحوبات: ${formatUsd(totals.wdUsd)}\n`;
+      if (totals.exWdUsd > 0) full += `• سحوبات مستثناة: ${formatUsd(totals.exWdUsd)}\n`;
       full += `• إجمالي المصروفات: ${formatUsd(totals.expUsd)}\n`;
       full += `**************************************************\n\n`;
       days.forEach(d => { const b = generateSingleDayBlock(d, closingMap, cumDepMap); if (b) full += b + '\n\n'; });
