@@ -955,16 +955,48 @@
           ${card('🚫 سحوبات مستثناة', tot.exW, 'text-fuchsia-300', cnt.exW)}
         </div>
         <div class="text-[10px] text-slate-500 font-bold">عدد عمليات النقل بين الحسابات: <span class="num-font">${cnt.tr}</span> (ما بتأثر على المجموع الكلي)</div>
-        <div class="overflow-x-auto rounded-xl border border-slate-800">
-          <table class="w-full text-right">
-            <thead class="bg-slate-950/80"><tr><th class="${th}">الحساب</th><th class="${th}">بداية</th><th class="${th}">إيداع</th><th class="${th}">سحب</th><th class="${th}">مستثنى</th><th class="${th}">مصروف</th><th class="${th}">نقل</th><th class="${th}">نهاية</th></tr></thead>
-            <tbody>${rows.map(r => `<tr class="border-t border-slate-800">
-              <td class="${td} text-white">${escapeHtml(r.name)}</td><td class="${td}">${formatUsd(r.open)}</td>
-              <td class="${td} text-emerald-400">${formatUsd(r.dep)}</td><td class="${td} text-rose-400">${formatUsd(r.wd)}</td>
-              <td class="${td} text-fuchsia-300">${formatUsd(r.exW)}</td><td class="${td} text-amber-400">${formatUsd(r.exp)}</td>
-              <td class="${td} text-sky-300">${formatUsd(r.trIn - r.trOut)}</td><td class="${td} text-white">${formatUsd(r.close)}</td></tr>`).join('')}</tbody>
-          </table>
+        <div class="space-y-2">
+          ${rows.map(r => {
+            const cell = (l, v, c) => `<div class="bg-slate-900/80 rounded-lg py-1.5 px-1"><span class="block text-[10px] text-slate-400 font-bold">${l}</span><span class="block text-[12px] font-extrabold ${c} num-font">${formatUsd(v)}</span></div>`;
+            return `<div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5 space-y-2">
+              <div class="text-xs font-extrabold text-white break-words">${escapeHtml(r.name)}</div>
+              <div class="flex items-center justify-between text-[11px] font-bold text-slate-400 gap-2">
+                <span>بداية: <b class="num-font text-white">${formatUsd(r.open)}</b></span>
+                <span>نهاية: <b class="num-font text-sky-300">${formatUsd(r.close)}</b></span>
+              </div>
+              <div class="grid grid-cols-3 gap-1.5 text-center">
+                ${cell('➕ إيداع', r.dep, 'text-emerald-400')}
+                ${cell('➖ سحب', r.wd, 'text-rose-400')}
+                ${cell('💸 مصروف', r.exp, 'text-amber-400')}
+                ${cell('🚫 مستثنى', r.exW, 'text-fuchsia-300')}
+                ${cell('🔄 نقل', r.trIn - r.trOut, 'text-sky-300')}
+              </div>
+            </div>`;
+          }).join('')}
         </div>`;
+    }
+
+    function copyInventoryText() {
+      const fromD = document.getElementById('invFrom').value;
+      const toD = document.getElementById('invTo').value;
+      if (fromD && toD && fromD >= toD) { showToast('⚠️ تاريخ "من" لازم يكون قبل "إلى"'); return; }
+      const { tot } = computeInventory(fromD, toD);
+      const txt = `📊 جرد من نهاية ${fromD || 'البداية'} إلى نهاية ${toD || 'اليوم'}\n` +
+        `➕ مجموع الإيداعات: ${formatUsd(tot.dep)}\n` +
+        `➖ مجموع السحوبات: ${formatUsd(tot.wd)}\n` +
+        `💸 مجموع المصروفات: ${formatUsd(tot.exp)}\n` +
+        `🚫 مجموع السحوبات المستثناة: ${formatUsd(tot.exW)}`;
+      const done = () => showToast('تم نسخ الجرد ✓');
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(txt).then(done).catch(() => fallbackCopy(txt, done));
+      } else fallbackCopy(txt, done);
+    }
+    function fallbackCopy(txt, done) {
+      const ta = document.createElement('textarea');
+      ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); done(); } catch (e) { showToast('تعذّر النسخ'); }
+      ta.remove();
     }
 
     function openInventoryModal() {
@@ -981,10 +1013,12 @@
           <div><label class="block text-[11px] font-bold text-slate-300 mb-1">إلى نهاية تاريخ</label><input id="invTo" type="date" value="${getLocalTodayStr()}" class="${inp}" /></div>
         </div>
         <p class="text-[10px] text-slate-400 font-bold">بيحسب العمليات بعد نهاية تاريخ "من" وحتى نهاية تاريخ "إلى" (شامل). اترك "من" فارغ للحساب من البداية.</p>
+        <button type="button" id="invCopy" class="w-full py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs transition">📋 نسخ الجرد (المجاميع الكلية)</button>
         <div id="invBody" class="space-y-2"></div></div>`;
       document.body.appendChild(wrap);
       wrap.addEventListener('click', e => { if (e.target === wrap || e.target.id === 'invClose') wrap.remove(); });
       ['invFrom', 'invTo'].forEach(id => document.getElementById(id).addEventListener('input', renderInventory));
+      document.getElementById('invCopy').addEventListener('click', copyInventoryText);
       renderInventory();
     }
     document.getElementById('openInventoryBtn').addEventListener('click', openInventoryModal);
