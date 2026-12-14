@@ -24,6 +24,7 @@
       <div class="flex items-center gap-1.5 flex-wrap">
         <button id="manualSyncBtn" type="button" class="px-2.5 py-1.5 rounded-xl bg-sky-600/20 hover:bg-sky-500/30 border border-sky-500/40 text-[11px] font-bold text-sky-300 transition">🔄 مزامنة</button>
         <button id="openInitModalBtn" type="button" class="px-2.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-[11px] font-bold text-amber-300 transition">🛠️ قيم ابتدائية</button>
+        <button id="openInventoryBtn" type="button" class="px-2.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-[11px] font-bold text-sky-300 transition">📊 جرد</button>
         <a href="settings.html" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition">⚙️ الإعدادات</a>
       </div>
     </div>
@@ -910,6 +911,84 @@
           }).join('')}
         </div>`;
     }
+
+    // ===== الجرد بين تاريخين: العمليات بعد نهاية "من" وحتى نهاية "إلى" =====
+    function computeInventory(fromD, toD) {
+      const rows = state.accounts.map(a => ({ ref: a, name: a.name, open: Number(a.initialUsd) || 0, dep: 0, wd: 0, exW: 0, exp: 0, trIn: 0, trOut: 0 }));
+      const cnt = { dep: 0, wd: 0, exW: 0, exp: 0, tr: 0 };
+      const rowOf = (id, name) => { const a = findAccFor(id, name); return rows.find(r => r.ref === a); };
+      for (const h of state.history) {
+        const d = getItemDate(h);
+        if (toD && d > toD) continue;
+        const inP = !fromD || d > fromD;
+        const amt = Number(h.amount) || 0;
+        let eff = [], key = '';
+        if (h.type === 'deposit') { eff = [[rowOf(h.accountId, h.accountName), amt, 'dep']]; key = 'dep'; }
+        else if (h.type === 'withdraw') { key = h.excludeFromTotal ? 'exW' : 'wd'; eff = [[rowOf(h.accountId, h.accountName), -amt, key]]; }
+        else if (h.type === 'expense') { eff = [[rowOf(h.accountId, h.accountName), -amt, 'exp']]; key = 'exp'; }
+        else if (h.type === 'transfer') { eff = [[rowOf(h.fromId, h.fromName), -amt, 'trOut'], [rowOf(h.toId, h.toName), amt, 'trIn']]; key = 'tr'; }
+        else continue;
+        if (inP) cnt[key]++;
+        eff.forEach(([r, delta, kind]) => { if (!r) return; if (inP) r[kind] += amt; else r.open += delta; });
+      }
+      rows.forEach(r => { r.close = r.open + r.dep - r.wd - r.exW - r.exp + r.trIn - r.trOut; });
+      const sum = k => rows.reduce((t, r) => t + r[k], 0);
+      return { rows, cnt, tot: { open: sum('open'), dep: sum('dep'), wd: sum('wd'), exW: sum('exW'), exp: sum('exp'), close: sum('close') } };
+    }
+
+    function renderInventory() {
+      const fromD = document.getElementById('invFrom').value;
+      const toD = document.getElementById('invTo').value;
+      const body = document.getElementById('invBody');
+      if (fromD && toD && fromD >= toD) { body.innerHTML = '<div class="text-xs font-bold text-amber-300">⚠️ تاريخ "من" لازم يكون قبل تاريخ "إلى".</div>'; return; }
+      const { rows, cnt, tot } = computeInventory(fromD, toD);
+      const card = (label, val, c, n) => `<div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5"><span class="text-[10px] text-slate-400 font-bold block">${label}${n === undefined ? '' : ` <span class="num-font">(${n})</span>`}</span><span class="text-sm font-extrabold ${c} num-font block mt-0.5">${formatUsd(val)}</span></div>`;
+      const th = 'px-2 py-1.5 text-[10px] text-slate-400 font-bold whitespace-nowrap';
+      const td = 'px-2 py-1.5 text-[11px] font-bold num-font whitespace-nowrap';
+      body.innerHTML = `
+        <div class="grid grid-cols-2 gap-2">
+          ${card('🏁 الرصيد بداية الفترة', tot.open, 'text-white')}
+          ${card('🏦 الرصيد نهاية الفترة', tot.close, 'text-sky-300')}
+          ${card('➕ مجموع الإيداعات', tot.dep, 'text-emerald-400', cnt.dep)}
+          ${card('➖ مجموع السحوبات', tot.wd, 'text-rose-400', cnt.wd)}
+          ${card('💸 مجموع المصروفات', tot.exp, 'text-amber-400', cnt.exp)}
+          ${card('🚫 سحوبات مستثناة', tot.exW, 'text-fuchsia-300', cnt.exW)}
+        </div>
+        <div class="text-[10px] text-slate-500 font-bold">عدد عمليات النقل بين الحسابات: <span class="num-font">${cnt.tr}</span> (ما بتأثر على المجموع الكلي)</div>
+        <div class="overflow-x-auto rounded-xl border border-slate-800">
+          <table class="w-full text-right">
+            <thead class="bg-slate-950/80"><tr><th class="${th}">الحساب</th><th class="${th}">بداية</th><th class="${th}">إيداع</th><th class="${th}">سحب</th><th class="${th}">مستثنى</th><th class="${th}">مصروف</th><th class="${th}">نقل</th><th class="${th}">نهاية</th></tr></thead>
+            <tbody>${rows.map(r => `<tr class="border-t border-slate-800">
+              <td class="${td} text-white">${escapeHtml(r.name)}</td><td class="${td}">${formatUsd(r.open)}</td>
+              <td class="${td} text-emerald-400">${formatUsd(r.dep)}</td><td class="${td} text-rose-400">${formatUsd(r.wd)}</td>
+              <td class="${td} text-fuchsia-300">${formatUsd(r.exW)}</td><td class="${td} text-amber-400">${formatUsd(r.exp)}</td>
+              <td class="${td} text-sky-300">${formatUsd(r.trIn - r.trOut)}</td><td class="${td} text-white">${formatUsd(r.close)}</td></tr>`).join('')}</tbody>
+          </table>
+        </div>`;
+    }
+
+    function openInventoryModal() {
+      if (document.getElementById('invModal')) return;
+      const inp = 'w-full rounded-xl bg-slate-950 border border-slate-700 focus:border-sky-500 focus:outline-none px-3 py-2 text-xs font-bold text-white num-font';
+      const wrap = document.createElement('div');
+      wrap.id = 'invModal';
+      wrap.className = 'fixed inset-0 z-50 bg-black/70 flex items-start justify-center p-3 overflow-y-auto';
+      wrap.innerHTML = `<div class="w-full max-w-xl bg-slate-900 border border-slate-700 rounded-2xl p-4 space-y-3 my-4">
+        <div class="flex items-center justify-between"><h3 class="text-sm font-extrabold text-sky-300">📊 الجرد بين تاريخين</h3>
+          <button type="button" id="invClose" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white">✕</button></div>
+        <div class="grid grid-cols-2 gap-2">
+          <div><label class="block text-[11px] font-bold text-slate-300 mb-1">من نهاية تاريخ</label><input id="invFrom" type="date" class="${inp}" /></div>
+          <div><label class="block text-[11px] font-bold text-slate-300 mb-1">إلى نهاية تاريخ</label><input id="invTo" type="date" value="${getLocalTodayStr()}" class="${inp}" /></div>
+        </div>
+        <p class="text-[10px] text-slate-400 font-bold">بيحسب العمليات بعد نهاية تاريخ "من" وحتى نهاية تاريخ "إلى" (شامل). اترك "من" فارغ للحساب من البداية.</p>
+        <div id="invBody" class="space-y-2"></div></div>`;
+      document.body.appendChild(wrap);
+      wrap.addEventListener('click', e => { if (e.target === wrap || e.target.id === 'invClose') wrap.remove(); });
+      ['invFrom', 'invTo'].forEach(id => document.getElementById(id).addEventListener('input', renderInventory));
+      renderInventory();
+    }
+    document.getElementById('openInventoryBtn').addEventListener('click', openInventoryModal);
+
 
     // القيم الابتدائية
     document.getElementById('openInitModalBtn').addEventListener('click', () => {
