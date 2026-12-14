@@ -912,7 +912,7 @@
         </div>`;
     }
 
-    // ===== الجرد بين تاريخين: العمليات بعد نهاية "من" وحتى نهاية "إلى" =====
+    // ===== الجرد بين تاريخين: من بداية "من" وحتى نهاية "إلى" =====
     function computeInventory(fromD, toD) {
       const rows = state.accounts.map(a => ({ ref: a, name: a.name, open: Number(a.initialUsd) || 0, dep: 0, wd: 0, exW: 0, exp: 0, trIn: 0, trOut: 0 }));
       const cnt = { dep: 0, wd: 0, exW: 0, exp: 0, tr: 0 };
@@ -920,7 +920,7 @@
       for (const h of state.history) {
         const d = getItemDate(h);
         if (toD && d > toD) continue;
-        const inP = !fromD || d > fromD;
+        const inP = !fromD || d >= fromD;
         const amt = Number(h.amount) || 0;
         let eff = [], key = '';
         if (h.type === 'deposit') { eff = [[rowOf(h.accountId, h.accountName), amt, 'dep']]; key = 'dep'; }
@@ -940,7 +940,7 @@
       const fromD = document.getElementById('invFrom').value;
       const toD = document.getElementById('invTo').value;
       const body = document.getElementById('invBody');
-      if (fromD && toD && fromD >= toD) { body.innerHTML = '<div class="text-xs font-bold text-amber-300">⚠️ تاريخ "من" لازم يكون قبل تاريخ "إلى".</div>'; return; }
+      if (fromD && toD && fromD > toD) { body.innerHTML = '<div class="text-xs font-bold text-amber-300">⚠️ تاريخ "من" لازم يكون قبل تاريخ "إلى" أو نفسو.</div>'; return; }
       const { rows, cnt, tot } = computeInventory(fromD, toD);
       const card = (label, val, c, n) => `<div class="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5"><span class="text-[10px] text-slate-400 font-bold block">${label}${n === undefined ? '' : ` <span class="num-font">(${n})</span>`}</span><span class="text-sm font-extrabold ${c} num-font block mt-0.5">${formatUsd(val)}</span></div>`;
       const th = 'px-2 py-1.5 text-[10px] text-slate-400 font-bold whitespace-nowrap';
@@ -979,9 +979,9 @@
     function copyInventoryText() {
       const fromD = document.getElementById('invFrom').value;
       const toD = document.getElementById('invTo').value;
-      if (fromD && toD && fromD >= toD) { showToast('⚠️ تاريخ "من" لازم يكون قبل "إلى"'); return; }
+      if (fromD && toD && fromD > toD) { showToast('⚠️ تاريخ "من" لازم يكون قبل "إلى" أو نفسو'); return; }
       const { tot } = computeInventory(fromD, toD);
-      const txt = `📊 جرد من نهاية ${fromD || 'البداية'} إلى نهاية ${toD || 'اليوم'}\n` +
+      const txt = `📊 جرد من بداية ${fromD || 'أول عملية'} إلى نهاية ${toD || 'اليوم'}\n` +
         `➕ مجموع الإيداعات: ${formatUsd(tot.dep)}\n` +
         `➖ مجموع السحوبات: ${formatUsd(tot.wd)}\n` +
         `💸 مجموع المصروفات: ${formatUsd(tot.exp)}\n` +
@@ -1009,10 +1009,10 @@
         <div class="flex items-center justify-between"><h3 class="text-sm font-extrabold text-sky-300">📊 الجرد بين تاريخين</h3>
           <button type="button" id="invClose" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-white">✕</button></div>
         <div class="grid grid-cols-2 gap-2">
-          <div><label class="block text-[11px] font-bold text-slate-300 mb-1">من نهاية تاريخ</label><input id="invFrom" type="date" class="${inp}" /></div>
+          <div><label class="block text-[11px] font-bold text-slate-300 mb-1">من بداية تاريخ</label><input id="invFrom" type="date" class="${inp}" /></div>
           <div><label class="block text-[11px] font-bold text-slate-300 mb-1">إلى نهاية تاريخ</label><input id="invTo" type="date" value="${getLocalTodayStr()}" class="${inp}" /></div>
         </div>
-        <p class="text-[10px] text-slate-400 font-bold">بيحسب العمليات بعد نهاية تاريخ "من" وحتى نهاية تاريخ "إلى" (شامل). اترك "من" فارغ للحساب من البداية.</p>
+        <p class="text-[10px] text-slate-400 font-bold">بيحسب العمليات من بداية يوم "من" وحتى نهاية يوم "إلى" (اليومين مشمولين). اترك "من" فارغ للحساب من أول عملية.</p>
         <button type="button" id="invCopy" class="w-full py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs transition">📋 نسخ الجرد (المجاميع الكلية)</button>
         <div id="invBody" class="space-y-2"></div></div>`;
       document.body.appendChild(wrap);
